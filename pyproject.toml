@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "monocular"
+version = "0.1.0"
+description = "Smartphone-Based Monocular Object Distance and Dimension Estimation"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy<2",
+    "opencv-python<4.10",
+    "matplotlib",
+    "pyyaml"
+]
+
+[project.optional-dependencies]
+models = [
+    "torch>=2.0.0",
+    "torchvision>=0.15.0",
+    "timm",
+    "einops",
+    "safetensors"
+]
+dev = [
+    "pytest",
+    "flake8"
+]
+
+[project.scripts]
+monocular = "monocular.cli:main"

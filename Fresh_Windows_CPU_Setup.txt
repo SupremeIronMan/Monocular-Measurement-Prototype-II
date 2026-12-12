@@ -1,0 +1,391 @@
+# Fresh Windows CPU Setup: Monocular Measurement Prototype-II
+
+This guide explains how to set up the working Monocular Measurement Prototype-II baseline on a fresh Windows computer using a shared project ZIP.
+
+The baseline uses:
+
+- Metric3D ViT-Small for monocular depth estimation.
+- MobileSAM for prompted object segmentation.
+- Camera intrinsics and geometric processing for estimating dimensions.
+- CPU-compatible inference.
+
+This guide describes Prototype-II. Prototype-III will be developed separately with YOLO-based object detection.
+
+## 1. Install prerequisites
+
+Install:
+
+- Python 3.10 or the version specified by the project.
+- Git, if needed.
+- 7-Zip or Windows built-in ZIP extraction.
+
+Verify Python:
+
+```powershell
+python --version
+```
+
+If Python is not recognized, install it and ensure it is added to PATH.
+
+## 2. Extract the shared ZIP
+
+Create a workspace:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\Projects"
+```
+
+Extract the ZIP into the workspace.
+
+Navigate to the project directory:
+
+```powershell
+Set-Location "$HOME\Projects\<EXTRACTED_PROJECT_FOLDER>"
+```
+
+Verify:
+
+```powershell
+Get-ChildItem
+```
+
+Expected project components include:
+
+- `requirements.txt`
+- `src`
+- `models`
+- `datasets`
+- `outputs`
+- Project configuration files
+
+If extraction created a nested folder, navigate into the actual project root.
+
+## 3. Create a fresh virtual environment
+
+```powershell
+python -m venv .venv
+```
+
+Activate:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+If PowerShell blocks activation, use the following if permitted:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+Then activate again.
+
+Verify:
+
+```powershell
+python --version
+python -c "import sys; print(sys.executable)"
+```
+
+## 4. Upgrade packaging tools
+
+```powershell
+python -m pip install --upgrade pip setuptools wheel
+```
+
+## 5. Install PyTorch for CPU
+
+Inspect the project's dependency requirements first.
+
+If a compatible CPU build is not already specified, install PyTorch from its official CPU wheel index:
+
+```powershell
+python -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+```
+
+Do not install CUDA-specific packages for this CPU test.
+
+Verify:
+
+```powershell
+python -c "import torch; print(torch.__version__); print('CUDA available:',torch.cuda.is_available())"
+```
+
+For a CPU-only installation, CUDA availability should be false.
+
+## 6. Install project dependencies
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Check dependency consistency:
+
+```powershell
+python -m pip check
+```
+
+If requirements attempt to replace the CPU PyTorch installation with a CUDA build, resolve the conflicting package specification before proceeding.
+
+## 7. Install the project package if required
+
+If the project contains `pyproject.toml` or `setup.py` and supports editable installation:
+
+```powershell
+python -m pip install -e .
+```
+
+Otherwise follow the repository's documented source execution instructions.
+
+## 8. Confirm Metric3D ViT-Small configuration
+
+The current adapter is:
+
+```text
+src/monocular/models/metric3d.py
+```
+
+The active model constructor is:
+
+```python
+from hubconf import metric3d_vit_small
+self.model = metric3d_vit_small(pretrain=True)
+```
+
+The pipeline should use:
+
+```python
+depth_variant="vit_small"
+```
+
+Verify:
+
+```powershell
+Select-String .\src\monocular\models\metric3d.py -Pattern "metric3d_vit_small|model_name|variant"
+Select-String .\src\monocular\pipeline.py -Pattern "depth_variant|vit_small"
+```
+
+The actual constructor determines the model architecture. A variable named `variant` alone does not guarantee that the corresponding architecture is loaded.
+
+## 9. Verify CPU-compatible Metric3D source
+
+The shared ZIP should include the previously corrected CPU-compatible decoder code.
+
+Relevant changes include:
+
+- CPU-compatible checkpoint loading.
+- Depth-bin tensor creation using the active model device.
+- Meshgrid generation using the appropriate device.
+- Removal of active hardcoded CUDA allocation paths.
+- Correct decoder class structure and method indentation.
+
+Check syntax:
+
+```powershell
+python -m compileall .\models\Metric3D\mono\model
+```
+
+Inspect CUDA references:
+
+```powershell
+Select-String .\models\Metric3D -Recurse -Pattern 'device="cuda"|\.cuda\(\)'
+```
+
+Review matches manually because comments and inactive code may also contain CUDA references.
+
+## 10. Verify model weights
+
+```powershell
+Get-ChildItem .\models -Recurse -Filter "*.pt"
+```
+
+Check MobileSAM checkpoint:
+
+```powershell
+Test-Path .\models\MobileSAM\weights\mobile_sam.pt
+```
+
+If required weights are absent, download them only from the project's documented or official source.
+
+A checkpoint alone is insufficient to install a model's Python source package.
+
+## 11. Verify MobileSAM source
+
+```powershell
+Get-ChildItem .\models\MobileSAM -Force
+```
+
+Inspect packaging files:
+
+```powershell
+Get-ChildItem .\models\MobileSAM -Recurse -Filter "setup.py"
+Get-ChildItem .\models\MobileSAM -Recurse -Filter "pyproject.toml"
+```
+
+If source and package metadata are present:
+
+```powershell
+python -m pip install -e .\models\MobileSAM
+```
+
+If the source is not bundled, install the official implementation:
+
+https://github.com/ChaoningZhang/MobileSAM
+
+Verify:
+
+```powershell
+python -c "from mobile_sam import sam_model_registry, SamPredictor; print('MobileSAM import successful')"
+```
+
+## 12. Prepare public sample images
+
+```powershell
+New-Item -ItemType Directory -Force .\datasets\images
+```
+
+Download:
+
+```powershell
+Invoke-WebRequest "https://github.com/ultralytics/assets/releases/download/v0.0.0/bus.jpg" -OutFile ".\datasets\images\bus.jpg"
+```
+
+```powershell
+Invoke-WebRequest "https://github.com/ultralytics/assets/releases/download/v0.0.0/zidane.jpg" -OutFile ".\datasets\images\zidane.jpg"
+```
+
+Confirm:
+
+```powershell
+Get-ChildItem .\datasets\images
+```
+
+## 13. Test Metric3D depth estimation
+
+```powershell
+python -m monocular.cli depth `
+  --image datasets/images/bus.jpg `
+  --device cpu `
+  --output outputs/depth_test
+```
+
+Expected:
+
+- Metric3D ViT-Small loads.
+- Image preprocessing completes.
+- CPU inference runs.
+- Depth output and configured metadata are saved.
+
+Repeat with another image:
+
+```powershell
+python -m monocular.cli depth `
+  --image datasets/images/zidane.jpg `
+  --device cpu `
+  --output outputs/depth_test_zidane
+```
+
+## 14. Test MobileSAM segmentation
+
+```powershell
+python -m monocular.cli segment `
+  --image datasets/images/bus.jpg `
+  --interactive `
+  --device cpu `
+  --output outputs/segment_test
+```
+
+Expected:
+
+- MobileSAM imports.
+- The checkpoint loads.
+- The interactive ROI selection workflow runs.
+- A segmentation mask and configured outputs are generated.
+
+Follow the actual CLI prompts for selecting and confirming the target.
+
+## 15. Discover integrated measurement commands
+
+```powershell
+python -m monocular.cli --help
+```
+
+Inspect available commands.
+
+If a measurement command exists:
+
+```powershell
+python -m monocular.cli measure --help
+```
+
+Run the actual integrated command using CPU.
+
+Depth and segmentation commands are component tests, not proof that the complete measurement pipeline works.
+
+## 16. Inspect output files
+
+```powershell
+Get-ChildItem .\outputs -Recurse
+```
+
+Find JSON reports:
+
+```powershell
+Get-ChildItem .\outputs -Recurse -Filter "*.json"
+```
+
+Pretty-print a report:
+
+```powershell
+Get-Content <REPORT_JSON_PATH> -Raw | ConvertFrom-Json | ConvertTo-Json -Depth 20
+```
+
+## 17. Validation checklist
+
+| Test | Success criterion |
+|---|---|
+| Environment | Python runs from the active virtual environment |
+| Dependencies | Imports succeed and pip check is clean |
+| CPU | Inference runs without CUDA |
+| Metric3D | Finite and nonzero depth map generated |
+| MobileSAM | Import and checkpoint loading succeed |
+| Segmentation | Target mask generated |
+| Geometry | Valid masked points backprojected |
+| Measurement | Dimension estimate produced when conditions permit |
+| Report | JSON is generated and parseable |
+| Reliability | Status and limitations are represented |
+| Integration | Full pipeline runs, not just isolated modules |
+
+## 18. Troubleshooting
+
+### ModuleNotFoundError
+
+Install the missing dependency in the active virtual environment and verify `sys.executable`.
+
+### CUDA checkpoint error
+
+Check checkpoint loading and CPU map-location handling.
+
+### Torch not compiled with CUDA enabled
+
+Search active runtime code for hardcoded CUDA device allocations or `.cuda()` calls.
+
+### HourGlassDecoder missing forward
+
+Inspect class indentation and ensure `forward()` is a method of the intended class.
+
+### No module named mobile_sam
+
+Install the actual MobileSAM source package. A checkpoint alone is insufficient.
+
+### Report missing
+
+The depth command may save depth artifacts only. Inspect CLI command structure and report-writing logic.
+
+## 19. Important accuracy limitation
+
+Successful execution does not establish accurate physical measurements.
+
+Use known object dimensions, camera calibration, multiple distances, and different orientations to validate measurement error.
+
+Metric3D output and focal scaling must not be treated as ground-truth calibrated measurements without independent validation.

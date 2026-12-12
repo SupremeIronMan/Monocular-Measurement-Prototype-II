@@ -1,0 +1,431 @@
+# Monocular Measurement Prototype: Input, Processing, Outputs and Report Interpretation
+
+## 1. Overall system flow
+
+```text
+Input RGB image
+      |
+      +----------------------------+
+      |                            |
+      v                            v
+Metric3D ViT-Small             ROI / object prompt
+      |                            |
+      v                            v
+Dense depth map                MobileSAM
+                                   |
+                                   v
+                              Binary mask
+      |                            |
+      +-------------+--------------+
+                    |
+                    v
+         Depth-mask alignment
+                    |
+                    v
+        Valid depth pixel filtering
+                    |
+                    v
+         Camera backprojection
+                    |
+                    v
+         Visible 3D point cloud
+                    |
+                    v
+         Geometric extent estimation
+                    |
+                    v
+          Reliability assessment
+                    |
+                    v
+             Output report
+```
+
+The pipeline combines prompted segmentation, dense depth estimation, geometric reconstruction, and reliability reporting.
+
+The current implementation delegates key operations to separate modules. Exact filtering, dimension estimation, and output file behavior depend on the implementation of those modules.
+
+## 2. Input image
+
+The Metric3D adapter expects an RGB image represented as an H×W×3 array.
+
+Important properties include:
+
+- Image width and height
+- Color ordering
+- Resolution
+- Camera intrinsics
+- Camera orientation
+- Capture conditions
+
+The adapter converts the image to uint8, preserves aspect ratio during resizing, pads it to the model input size, and normalizes it before inference.
+
+Ensure the input is genuinely RGB rather than BGR.
+
+A monocular image may contain occlusion, reflections, shadows, perspective distortion, and multiple overlapping objects. These can affect reconstruction.
+
+## 3. Metric3D ViT-Small depth estimation
+
+The active depth architecture is:
+
+```python
+from hubconf import metric3d_vit_small
+self.model = metric3d_vit_small(pretrain=True)
+```
+
+Conceptually:
+
+```text
+RGB image -> Metric3D ViT-Small -> dense depth prediction
+```
+
+### Depth map
+
+A depth map is a 2D numerical array in which each pixel stores an estimated depth value.
+
+It is not inherently an RGB image.
+
+A colorized depth visualization is produced for inspection. The original numeric array is used for downstream geometry.
+
+### Current adapter processing
+
+The adapter:
+
+1. Validates the RGB image.
+2. Resizes while preserving aspect ratio.
+3. Pads to the configured 616×1064 model input.
+4. Normalizes image channels.
+5. Runs ViT-Small inference.
+6. Removes padding from the prediction.
+7. Resizes depth back to the original image dimensions.
+8. Optionally applies focal-length scaling.
+9. Validates finite positive depth values.
+10. Produces depth and metadata.
+
+### Interpretation
+
+- Smaller depth values generally indicate nearer surfaces.
+- Larger depth values generally indicate farther surfaces.
+- Invalid values should be excluded.
+- Depth boundaries may contain artifacts.
+- Model estimates may have scale errors and local noise.
+
+Confirm the model's output units and coordinate convention before using values as physical measurements.
+
+## 4. Focal-length scaling and metric status
+
+The adapter currently applies the following scaling when a positive focal length in pixels is supplied:
+
+```python
+prediction = prediction * (float(focal_px) / 1000.0)
+```
+
+The metadata flag `is_metric` indicates that this scaling operation was applied.
+
+**It does not prove that the resulting depth is ground-truth accurate.**
+
+Correct metric depth depends on the model's scale convention, camera information, calibration quality, and empirical validation.
+
+Treat dimensions as provisional until checked against known objects.
+
+## 5. ROI selection
+
+ROI means Region of Interest.
+
+An ROI is a rectangular region selected by a user or another upstream component.
+
+The current segmentation workflow accepts a bounding-box prompt.
+
+A bounding box can include background pixels. It is not equivalent to an object mask.
+
+## 6. MobileSAM segmentation
+
+MobileSAM receives an image and a prompt such as a bounding box.
+
+It produces a segmentation mask identifying the selected object pixels.
+
+Conceptually:
+
+```text
+1 = selected object
+0 = background
+```
+
+The mask describes which pixels belong to the target. It does not independently provide physical dimensions.
+
+Inspect the mask for:
+
+- Missing object regions
+- Background contamination
+- Holes
+- Boundary inaccuracies
+- Disconnected components
+
+A segmentation score should not automatically be interpreted as a calibrated probability.
+
+## 7. Depth-mask alignment
+
+The segmentation mask and depth map must refer to the same image coordinates.
+
+Any image resizing, cropping, or padding must be correctly reversed or applied consistently.
+
+Misalignment can cause background depth to enter object statistics and distort dimensions.
+
+## 8. Depth filtering
+
+The pipeline obtains depth statistics through:
+
+```python
+get_depth_statistics(depth_map, mask)
+```
+
+The geometry branch intersects the object mask with the depth validity mask before extracting point-cloud pixels.
+
+Typical depth filtering may include:
+
+- Rejecting NaN and infinite values
+- Rejecting nonpositive depth
+- Restricting depth ranges
+- Removing outliers
+- Median-based filtering
+- Confidence filtering
+
+However, only filtering implemented in the invoked functions should be claimed as part of the actual pipeline.
+
+Median filtering can be more robust than a mean when a small number of values are extreme.
+
+## 9. Camera intrinsics and backprojection
+
+Camera intrinsics describe the imaging geometry.
+
+Typical parameters:
+
+| Parameter | Meaning |
+|---|---|
+| fx | Focal length in pixel units along x |
+| fy | Focal length in pixel units along y |
+| cx | Principal point x-coordinate |
+| cy | Principal point y-coordinate |
+
+For pixel coordinates `(u,v)` and camera-axis depth `Z`, the pinhole model gives:
+
+```text
+X = (u - cx) * Z / fx
+Y = (v - cy) * Z / fy
+Z = Z
+```
+
+This converts pixels into 3D camera coordinates.
+
+Intrinsics must correspond to the image resolution and any transformations applied to it.
+
+Incorrect calibration affects reconstructed coordinates and dimensions.
+
+## 10. 3D point cloud
+
+A point cloud is a collection of reconstructed 3D coordinates.
+
+The pipeline can write:
+
+```text
+pointcloud.ply
+```
+
+when intrinsics are supplied and the depth metadata indicates metric scaling was applied.
+
+A point cloud represents visible surfaces, not the entire hidden object.
+
+Limitations include:
+
+- Occluded surfaces are missing.
+- Depth noise affects coordinates.
+- Object orientation affects camera-axis extents.
+- Background contamination may create outliers.
+- Rear boundaries cannot be inferred reliably from a single view.
+
+## 11. Dimension estimation
+
+A simple geometric extent can be calculated using:
+
+```text
+extent_x = max(X) - min(X)
+extent_y = max(Y) - min(Y)
+extent_z = max(Z) - min(Z)
+```
+
+These are camera-coordinate extents.
+
+They are not necessarily the object's true width, height, and length.
+
+For example, a long object rotated diagonally can have larger camera-axis extents than its physical dimensions.
+
+More defensible dimensions may require:
+
+- Object orientation estimation
+- Oriented bounding boxes
+- Plane or shape fitting
+- Calibration validation
+- Assumptions about object geometry
+
+The implementation delegates dimension estimation to:
+
+```python
+estimate_dimensions(...)
+```
+
+Do not assume it uses an oriented bounding box without inspecting its implementation.
+
+## 12. Reliability classification
+
+The current pipeline begins with:
+
+```text
+USABLE
+```
+
+It changes to:
+
+```text
+LOW_RELIABILITY
+```
+
+when:
+
+```python
+stats["valid_fraction"] < 0.5
+```
+
+If dimensions are absent or invalid, the status becomes:
+
+- `NOT_VALIDATED` when intrinsics were supplied
+- `UNAVAILABLE` when intrinsics were not supplied
+
+These are implementation-level status labels, not calibrated confidence probabilities.
+
+A `USABLE` result means the configured checks passed. It does not guarantee accurate measurements.
+
+## 13. How to read report.json
+
+The current pipeline report includes:
+
+- `image_shape`
+- `bbox`
+- `intrinsics_provided`
+- `depth_model`
+- `segmentation`
+- `depth`
+- `depth_statistics`
+- `dimensions`, when the gated geometry branch executes
+- `reliability`
+
+The exact output filename and any additional fields depend on `save_outputs()`.
+
+### Report categories
+
+| Category | Interpretation |
+|---|---|
+| Image information | Input shape and target bounding box |
+| Depth model | Model label and execution device |
+| Depth metadata | Valid-pixel ratio, depth statistics, scaling information |
+| Segmentation | Score, metadata, elapsed time |
+| Depth statistics | Values returned by the statistics helper |
+| Geometry | Estimated extents and geometric validity |
+| Reliability | Coarse pipeline status |
+| Runtime | Stage execution time |
+
+### Example interpretation
+
+```json
+{
+  "depth_model": "Metric3D-ViT-Small",
+  "reliability": "NOT_VALIDATED",
+  "intrinsics_provided": true
+}
+```
+
+This indicates the selected model and that camera intrinsics were supplied, but the dimension result did not pass the implementation's validity condition.
+
+It does not mean the depth network failed to run.
+
+### Report-reading rules
+
+1. Check reliability first.
+2. Confirm depth units.
+3. Confirm calibration availability.
+4. Check the valid-pixel ratio.
+5. Inspect segmentation quality.
+6. Review dimension validity and warnings.
+7. Distinguish model output from validated physical measurements.
+8. Never interpret missing fields as zero.
+9. Never assume a confidence score is a calibrated probability.
+
+## 14. Output files
+
+Inspect the actual output directory rather than assuming every artifact is always generated.
+
+### Raw depth
+
+Numerical depth array used in geometry.
+
+### Depth visualization
+
+Colorized representation for inspection. Not the numerical depth source.
+
+### Segmentation mask
+
+Identifies the selected target pixels.
+
+### Overlay
+
+Combines image and mask/depth visualization for debugging.
+
+### Point cloud
+
+Visible surface points reconstructed from valid masked depth.
+
+### Measurement visualization
+
+May show bounding boxes, dimensions, or coordinate axes, depending on the writer.
+
+### JSON report
+
+Structured processing result.
+
+### Logs
+
+Model loading, inference messages, errors, warnings, and timings.
+
+## 15. Input-output relationship
+
+| Input | Processing | Output |
+|---|---|---|
+| RGB image | Preprocessing | Model-ready image |
+| RGB image | Metric3D ViT-Small | Dense depth map |
+| ROI prompt | MobileSAM | Object mask |
+| Mask + depth | Validity filtering | Valid object depth pixels |
+| Valid pixels + intrinsics | Backprojection | 3D point cloud |
+| Point cloud | Geometric estimation | Dimensions |
+| Result + quality checks | Reliability assessment | Report |
+
+## 16. Accuracy validation
+
+A successful execution is a software smoke test.
+
+To validate physical measurement accuracy:
+
+- Use objects with independently measured dimensions.
+- Use validated camera intrinsics.
+- Capture different distances and orientations.
+- Evaluate multiple object types.
+- Compare predictions with ground truth.
+- Report absolute and relative errors.
+- Include failure cases.
+
+Relative error:
+
+```text
+relative_error =
+abs(predicted - ground_truth) / ground_truth * 100
+```
+
+Do not claim robust real-world measurement accuracy from sample images alone.
+
