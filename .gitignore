@@ -25,3 +25,30 @@ datasets/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+
+outputs/
+runs/
+.cache/
+*.log
+
+# Datasets
+datasets/
+
+# Model weights and checkpoints
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.engine
+
+# Python tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
